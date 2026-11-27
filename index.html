@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>옷장 이미지 자르기</title>
+<style>
+body{margin:0;background:#e6e6e6;color:#222;font-family:system-ui,sans-serif}
+main{max-width:960px;margin:auto;padding:20px}
+h1{font-size:22px}
+#drop{display:block;border:2px dashed #999;border-radius:14px;background:#f4f4f4;padding:36px 12px;text-align:center;cursor:pointer}
+#drop.on{background:#fff;border-color:#444}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:14px 0}
+input[type=text],input[type=number]{padding:8px;border:1px solid #bbb;border-radius:8px;width:80px;font-size:16px}
+button,.dl{background:#333;color:#fff;border:0;border-radius:8px;padding:10px 14px;font-size:14px;cursor:pointer;text-decoration:none}
+button:disabled{opacity:.35;cursor:default}
+#list{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px}
+.card{background:#dcdcdc;border-radius:10px;padding:8px;text-align:center;font-size:13px}
+.card img{width:100%;display:block;background:#e6e6e6;border-radius:6px;margin-bottom:6px}
+.card .dl{display:inline-block;margin-top:6px}
+.warn{color:#b00020;margin-top:4px}
+</style>
+</head>
+<body>
+<main>
+<h1>옷장 이미지 자르기</h1>
+<p>그림을 올리면 좌우 여백을 잘라 553×1000 비율(1000px 그림 기준)로 만들어요. 그림은 서버로 전송되지 않아요.</p>
+<label id="drop">여기를 눌러 그림 선택 (여러 장 가능) · 끌어다 놓기
+<input id="file" type="file" accept="image/*" multiple hidden></label>
+<div class="bar">
+<label>이름 <input id="prefix" type="text" value="옷"></label>
+<label>시작 번호 <input id="start" type="number" value="1" min="0"></label>
+<button id="zip" disabled>전체 ZIP 저장</button>
+<button id="clear" disabled>비우기</button>
+</div>
+<p id="msg" role="status"></p>
+<div id="list"></div>
+</main>
+<script>
+const RATIO=260/470, $=id=>document.getElementById(id);
+let items=[], queue=Promise.resolve();
+
+async function crop(file){
+  const url=URL.createObjectURL(file), img=new Image();
+  img.src=url;
+  try{ await img.decode(); } finally{ URL.revokeObjectURL(url); }
+  const W=img.naturalWidth,H=img.naturalHeight,w=Math.round(H*RATIO),x=Math.floor((W-w)/2);
+  // 잘려 나가는 영역에 그림(투명·흰색이 아닌 부분)이 있는지 확인
+  let cut=false;
+  if(x>0){
+    const t=document.createElement('canvas');t.width=W;t.height=H;
+    const g=t.getContext('2d',{willReadFrequently:true});g.drawImage(img,0,0);
+    const d=g.getImageData(0,0,W,H).data;
+    for(let i=0;i<d.length&&!cut;i+=4){
+      const px=(i/4)%W;
+      if((px<x||px>=x+w)&&d[i+3]>10&&Math.min(d[i],d[i+1],d[i+2])<235)cut=true;
+    }
+  }
+  const c=document.createElement('canvas');c.width=w;c.height=H;
+  c.getContext('2d').drawImage(img,-x,0);
+  const blob=await new Promise(r=>c.toBlob(r,'image/png'));
+  if(!blob)throw new Error('save');
+  return {blob,cut,url:URL.createObjectURL(blob)};
+}
+
+const nameOf=i=>{
+  const p=$('prefix').value.replace(/[\\/:*?"<>|]/g,'');
+  return p+String((parseInt($('start').value,10)||0)+i).padStart(2,'0')+'.png';
+};
+
+function render(){
+  $('list').replaceChildren(...items.map((it,i)=>{
+    const d=document.createElement('div');d.className='card';
+    const im=new Image();im.src=it.url;im.alt=nameOf(i);
+    const n=document.createElement('div');n.textContent=nameOf(i);
+    const a=document.createElement('a');a.className='dl';a.href=it.url;a.download=nameOf(i);a.textContent='저장';
+    d.append(im,n);
+    if(it.cut){const s=document.createElement('div');s.className='warn';s.textContent='⚠ 옆부분이 잘렸어요';d.append(s);}
+    d.append(a);return d;
+  }));
+  $('zip').disabled=$('clear').disabled=!items.length;
+}
+
+function add(files){
+  const list=[...files];
+  queue=queue.then(async()=>{
+    const failed=[];
+    $('msg').textContent='자르는 중…';
+    for(const f of list){
+      try{items.push(await crop(f));render();}catch(e){failed.push(f.name);}
+    }
+    $('msg').textContent=failed.length?'열지 못한 파일: '+failed.join(', '):'';
+  });
+}
+
+const table=Array.from({length:256},(_,n)=>{for(let k=0;k<8;k++)n=n&1?0xedb88320^(n>>>1):n>>>1;return n>>>0;});
+const crc=b=>{let c=~0;for(const v of b)c=table[(c^v)&255]^(c>>>8);return (~c)>>>0;};
+async function makeZip(){
+  const enc=new TextEncoder(),parts=[],dir=[];let off=0,size=0;
+  const rec=a=>{const b=[];for(const [v,n] of a)for(let k=0;k<n;k++)b.push((v>>>(8*k))&255);return new Uint8Array(b);};
+  for(let i=0;i<items.length;i++){
+    const data=new Uint8Array(await items[i].blob.arrayBuffer()),name=enc.encode(nameOf(i)),sum=crc(data);
+    const common=[[20,2],[0x800,2],[0,2],[0,2],[33,2],[sum,4],[data.length,4],[data.length,4],[name.length,2],[0,2]];
+    const head=rec([[0x04034b50,4],...common]);
+    parts.push(head,name,data);
+    const cd=rec([[0x02014b50,4],[20,2],...common,[0,2],[0,2],[0,2],[0,4],[off,4]]);
+    dir.push(cd,name);size+=cd.length+name.length;off+=head.length+name.length+data.length;
+  }
+  const end=rec([[0x06054b50,4],[0,2],[0,2],[items.length,2],[items.length,2],[size,4],[off,4],[0,2]]);
+  return new Blob([...parts,...dir,end],{type:'application/zip'});
+}
+
+$('file').onchange=e=>{add(e.target.files);e.target.value='';};
+const drop=$('drop');
+drop.ondragover=e=>{e.preventDefault();drop.classList.add('on');};
+drop.ondragleave=()=>drop.classList.remove('on');
+drop.ondrop=e=>{e.preventDefault();drop.classList.remove('on');add(e.dataTransfer.files);};
+$('prefix').oninput=$('start').oninput=render;
+$('clear').onclick=()=>{items.forEach(i=>URL.revokeObjectURL(i.url));items=[];$('msg').textContent='';render();};
+$('zip').onclick=async()=>{
+  const a=document.createElement('a');a.href=URL.createObjectURL(await makeZip());a.download='옷장_잘린이미지.zip';
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+};
+</script>
+</body>
+</html>
